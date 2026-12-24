@@ -1,0 +1,16 @@
+*, *::before, *::after { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: #f0fdf4;
+  font-family: system-ui, -apple-system, sans-serif;
+  font-size: 15px;
+  color: #1a1a1a;
+  line-height: 1.5;
+}
+
+#root {
+  width: 100%;
+  max-width: 480px;
+  margin: 0 auto;
+}

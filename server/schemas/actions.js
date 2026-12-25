@@ -20,7 +20,8 @@ const recordSale = z.object({
 const recordPayment = z.object({
   type: z.literal('record_payment'),
   customer: z.string().min(1),
-  amount: z.number().positive(),
+  amount: z.number().positive().nullable().optional(),
+  amount_mode: z.enum(['exact', 'all', 'half']).optional(),
 });
 
 //add stock part
@@ -45,10 +46,22 @@ const setReminder = z.object({
   due_date: z.string().nullable().optional(),
 });
 
-//question part
+//question part: AI picks only the question type, customer name and period
 const askQuestion = z.object({
   type: z.literal('ask_question'),
   question: z.string().min(1),
+  question_type: z.enum([
+    'top_debtor',
+    'total_owed',
+    'customer_owed',
+    'sales_total',
+    'sales_items',
+    'expenses_total',
+    'low_stock',
+    'unsupported',
+  ]).nullable().optional(),
+  customer: z.string().nullable().optional(),
+  period: z.enum(['today', 'week', 'month']).nullable().optional(),
 });
 
 export const actionSchema = z.discriminatedUnion('type', [

@@ -8,7 +8,22 @@ function cleanKey() {
 }
 
 export function isMockMode() {
-  return !process.env.META_API_KEY;
+  //mock mode only when there is no key part
+  return !cleanKey();
+}
+
+//mock part: pick the ask question type from simple patterns
+function mockAsk(t) {
+  const q = (text, question_type, extra = {}) => ({ type: 'ask_question', question: text, question_type, ...extra });
+  if (/who owes/i.test(t)) return q(t, 'top_debtor');
+  const owesName = t.match(/how much does?\s+(.+?)\s+owe/i);
+  if (owesName) return q(t, 'customer_owed', { customer: owesName[1].trim() });
+  if (/how much am i owed|total.*owed/i.test(t)) return q(t, 'total_owed');
+  if (/what did i sell/i.test(t)) return q(t, 'sales_items', { period: /week/i.test(t) ? 'week' : 'today' });
+  if (/how much did i sell/i.test(t)) return q(t, 'sales_total', { period: /week/i.test(t) ? 'week' : 'today' });
+  if (/what did i spend|how much did i spend/i.test(t)) return q(t, 'expenses_total', { period: /month/i.test(t) ? 'month' : 'today' });
+  if (/low on stock|low stock|out of stock/i.test(t)) return q(t, 'low_stock');
+  return null;
 }
 
 //mock part: simple pattern matching, NOT real AI
@@ -17,8 +32,13 @@ function mockReply(transcript) {
   const actions = [];
   let question = null;
 
+  //ask part: simple mock picks for supported questions (no numbers)
+  const askAction = mockAsk(t);
+  if (askAction) {
+    return JSON.stringify({ actions: [askAction], clarifying_question: null });
+  }
   if (/who owes|what did i sell|how much/i.test(t)) {
-    actions.push({ type: 'ask_question', question: t });
+    actions.push({ type: 'ask_question', question: t, question_type: 'unsupported' });
   } else {
     // ── payment detection (check before sale to avoid overlap) ───────────────
     // "John paid 50", "Maria paid me 100", "Grace settled her debt", "Tom paid half"
@@ -99,21 +119,37 @@ function mockReply(transcript) {
 
 //real part: calls the Meta Model API (check the official docs for the exact URL and model name)
 async function realReply(system, user) {
-  const res = await fetch(`${BASE}/chat/completions`, {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/json',
-      Authorization: `Bearer ${cleanKey()}`,
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      temperature: 0,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: user },
-      ],
-    }),
-  });
+  //15 second timeout part
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 15000);
+  let res;
+  try {
+    res = await fetch(`${BASE}/chat/completions`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${cleanKey()}`,
+      },
+      signal: controller.signal,
+      body: JSON.stringify({
+        model: MODEL,
+        temperature: 0,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+      }),
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') {
+      const timeoutErr = new Error('Meta API timeout after 15 seconds');
+      timeoutErr.status = 504;
+      throw timeoutErr;
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
   if (!res.ok) {
     const body = await res.text();
     const err = new Error(`Meta API error ${res.status}`);
@@ -176,8 +212,12 @@ export async function chatJSON({ system, user }) {
   try {
     return { text: await realReplyWithRetry(system, user), source: 'meta' };
   } catch (err) {
-    console.error('[meta] falling back to backup parser status=%s reason=%s',
-      err.status ?? 'network', String(err.body || err.message).slice(0, 200));
-    return { text: mockReply(user), source: 'backup' };
+    //a key exists: never fall back to the mock parser part
+    const status = err.status ?? 503;
+    console.error('[meta] AI unavailable status=%s reason=%s',
+      status, String(err.body || err.message).slice(0, 200));
+    const out = new Error(`AI unavailable, try again (status ${status})`);
+    out.status = status;
+    throw out;
   }
 }

@@ -180,6 +180,50 @@ function Dashboard({ userId, session }) {
     groupMap[lbl].push(item)
   }
 
+  //receipt part: rebuild a sale receipt with its original time and earlier debt
+  async function openSaleReceipt(item, itemKey, custPhone) {
+    if (receiptState?.itemId === itemKey) {
+      setReceiptState(null)
+      return
+    }
+    let previousDebt = 0
+    let lastCreditAt = null
+    if (item.customerId) {
+      const { data: prior } = await supabase
+        .from('transactions')
+        .select('type, total, paid, created_at')
+        .eq('user_id', userId)
+        .eq('customer_id', item.customerId)
+        .lt('created_at', item.createdAt)
+        .order('created_at', { ascending: false })
+      if (prior) {
+        const last = prior.find((t) => t.type === 'sale' && Number(t.paid ?? 0) < Number(t.total ?? 0))
+        lastCreditAt = last?.created_at ?? null
+        let bal = 0
+        for (const t of prior) {
+          if (t.type === 'sale') bal += Math.max(0, Number(t.total ?? 0) - Number(t.paid ?? 0))
+          else if (t.type === 'payment') bal -= Number(t.total ?? 0)
+        }
+        previousDebt = Math.max(0, Math.round(bal * 100) / 100)
+      }
+    }
+    const balanceAfter = Math.max(0, Math.round(
+      (previousDebt + Number(item.total ?? 0) - Number(item.paid ?? 0)) * 100
+    ) / 100)
+    const receiptText = buildSaleReceiptText({
+      shopName,
+      date: item.createdAt,
+      customerName: item.customerName,
+      items: item.items,
+      total: item.total,
+      paid: item.paid,
+      balance: balanceAfter,
+      previousDebt,
+      lastCreditAt,
+    })
+    setReceiptState({ itemId: itemKey, text: receiptText, phone: custPhone })
+  }
+
   return (
     <div style={wrapStyle}>
 
@@ -350,15 +394,6 @@ function Dashboard({ userId, session }) {
               const currentBalance = (item.customerId && customerBalanceMap)
                 ? (customerBalanceMap[item.customerId] ?? null)
                 : null
-              const receiptText = buildSaleReceiptText({
-                shopName,
-                date:         item.createdAt,
-                customerName: item.customerName,
-                items:        item.items,
-                total:        item.total,
-                paid:         item.paid,
-                balance:      currentBalance ?? 0,
-              })
               return (
                 <div key={itemKey}>
                   <div style={saleCard}>
@@ -375,7 +410,7 @@ function Dashboard({ userId, session }) {
                       </div>
                       <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, marginLeft: 8 }}>
                         <button
-                          onClick={() => setReceiptState(isReceiptOpen ? null : { itemId: itemKey, text: receiptText, phone: custPhone })}
+                          onClick={() => openSaleReceipt(item, itemKey, custPhone)}
                           style={receiptBtn}
                         >
                           Receipt

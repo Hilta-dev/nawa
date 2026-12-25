@@ -30,6 +30,24 @@ export default function ReceiptCard({ text, phone, onDone }) {
 
   const urls = buildReceiptUrls(activePhone, text)
 
+  //receipt part: print uses the same receipt text
+  function printReceipt() {
+    const win = window.open('', '_blank', 'width=420,height=640')
+    if (!win) return
+    const safe = text
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+    win.document.write(
+      '<!doctype html><html><head><title>Receipt</title></head><body>' +
+      `<pre style="font-family:monospace;font-size:13px;white-space:pre-wrap;word-break:break-word;padding:12px">${safe}</pre>` +
+      '</body></html>'
+    )
+    win.document.close()
+    win.focus()
+    win.print()
+  }
+
   async function copy() {
     try {
       await navigator.clipboard.writeText(text)
@@ -102,6 +120,9 @@ export default function ReceiptCard({ text, phone, onDone }) {
         )}
         <button onClick={copy} style={copyBtn}>
           {copied ? 'Copied!' : 'Copy'}
+        </button>
+        <button onClick={printReceipt} style={copyBtn}>
+          Print
         </button>
       </div>
 

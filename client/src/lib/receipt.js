@@ -37,10 +37,28 @@ function fmtAmt(n) {
   return Number(n).toLocaleString('en-NA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 }
 
-function fmtDate(isoString) {
-  return new Date(isoString).toLocaleDateString('en-NA', {
-    year: 'numeric', month: 'short', day: 'numeric',
-  })
+//receipt part: date and time in Africa/Windhoek, 24-hour
+function fmtDateTime(isoString) {
+  if (!isoString) return ''
+  const d = new Date(isoString)
+  if (isNaN(d.getTime())) return ''
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Windhoek',
+    day: '2-digit', month: 'short', year: 'numeric',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(d)
+}
+
+//receipt part: short date and time for the last credit line
+function fmtShortDateTime(isoString) {
+  if (!isoString) return ''
+  const d = new Date(isoString)
+  if (isNaN(d.getTime())) return ''
+  return new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Africa/Windhoek',
+    day: '2-digit', month: 'short',
+    hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+  }).format(d)
 }
 
 /**
@@ -51,11 +69,12 @@ function fmtDate(isoString) {
  *             When missing, the paid amount is used.
  * balance = customer's current balance AFTER this sale was saved.
  */
-export function buildSaleReceiptText({ shopName, date, customerName, items, total, paid, cashGiven, balance }) {
+export function buildSaleReceiptText({ shopName, date, customerName, items, total, paid, cashGiven, balance, previousDebt, lastCreditAt }) {
   const shop = shopName?.trim() || 'Nawa'
+  const dateText = fmtDateTime(date)
   const lines = [
     `Receipt from ${shop}`,
-    `Date: ${fmtDate(date)}`,
+    ...(dateText ? [`Date: ${dateText}`] : []),
     `Customer: ${customerName}`,
     'Items:',
   ]
@@ -84,7 +103,20 @@ export function buildSaleReceiptText({ shopName, date, customerName, items, tota
   lines.push(`Total: N$${fmtAmt(totalNum)}`)
   lines.push(`Cash given: N$${fmtAmt(cashNum)}`)
   lines.push(`Change: N$${fmtAmt(changeNum)}`)
-  lines.push(`Balance owed: N$${fmtAmt(balance)}`)
+
+  //receipt part: show previous debt only when the customer already owed money
+  const prevDebtNum = Number(previousDebt ?? 0)
+  if (prevDebtNum > 0) {
+    const creditTime = fmtShortDateTime(lastCreditAt)
+    const timePart = creditTime ? ` (last credit ${creditTime})` : ''
+    const totalOwed = balance != null ? Number(balance) : prevDebtNum + totalNum - Number(paid ?? 0)
+    lines.push(`Previous debt${timePart}: N$${fmtAmt(prevDebtNum)}`)
+    lines.push(`This sale: N$${fmtAmt(totalNum)}`)
+    lines.push(`Paid now: N$${fmtAmt(Number(paid ?? 0))}`)
+    lines.push(`TOTAL OWED: N$${fmtAmt(totalOwed)}`)
+  } else {
+    lines.push(`Balance owed: N$${fmtAmt(balance)}`)
+  }
   lines.push('Thank you!')
   return lines.join('\n')
 }
@@ -96,12 +128,13 @@ export function buildSaleReceiptText({ shopName, date, customerName, items, tota
  */
 export function buildPaymentReceiptText({ shopName, date, customerName, amount, balance }) {
   const shop = shopName?.trim() || 'Nawa'
+  const dateText = fmtDateTime(date)
   const balanceLine = Number(balance) <= 0
     ? 'Fully paid. Thank you!'
     : `Balance owed: N$${fmtAmt(balance)}`
   return [
     `Receipt from ${shop}`,
-    `Date: ${fmtDate(date)}`,
+    ...(dateText ? [`Date: ${dateText}`] : []),
     `Customer: ${customerName}`,
     `Payment received: N$${fmtAmt(amount)}`,
     balanceLine,

@@ -83,6 +83,21 @@ export async function saveSaleAction(action, userId) {
     currentBalance = 0
   }
 
+  //receipt part: latest earlier sale that was not fully paid
+  let lastCreditAt = null
+  const { data: priorSales, error: priorErr } = await supabase
+    .from('transactions')
+    .select('created_at, total, paid')
+    .eq('user_id', userId)
+    .eq('customer_id', customerId)
+    .eq('type', 'sale')
+    .order('created_at', { ascending: false })
+    .limit(100)
+  if (!priorErr && priorSales) {
+    const last = priorSales.find((t) => Number(t.paid ?? 0) < Number(t.total ?? 0))
+    lastCreditAt = last?.created_at ?? null
+  }
+
   // 2. insert the transaction
   const { data: txn, error: txnErr } = await supabase
     .from('transactions')
@@ -93,7 +108,7 @@ export async function saveSaleAction(action, userId) {
       total:       saleTotal,
       paid:        salePaid,
     })
-    .select('id')
+    .select('id, created_at')
     .single()
 
   if (txnErr) throw new Error('Transaction insert failed: ' + txnErr.message)
@@ -147,7 +162,15 @@ export async function saveSaleAction(action, userId) {
     if (stockErr) stockWarning = true
   }
 
-  return { ok: true, transactionId: txn.id, stockWarning }
+  //receipt part: previous balance and original sale time for the receipt
+  return {
+    ok: true,
+    transactionId: txn.id,
+    stockWarning,
+    previousBalance: currentBalance,
+    lastCreditAt,
+    createdAt: txn.created_at,
+  }
 }
 
 /**
@@ -191,7 +214,7 @@ export async function savePayment(parsedSale, userId) {
       total:       amount,
       paid:        amount,
     })
-    .select('id')
+    .select('id, created_at')
     .single()
 
   if (txnErr) throw new Error('Payment insert failed: ' + txnErr.message)
@@ -206,7 +229,7 @@ export async function savePayment(parsedSale, userId) {
 
   if (balErr) throw new Error('Balance update failed: ' + balErr.message)
 
-  return { ok: true, transactionId: txn.id }
+  return { ok: true, transactionId: txn.id, createdAt: txn.created_at }
 }
 
 /**
@@ -256,7 +279,7 @@ export async function savePaymentAction(action, userId) {
       total:       amount,
       paid:        amount,
     })
-    .select('id')
+    .select('id, created_at')
     .single()
 
   if (txnErr) throw new Error('Payment insert failed: ' + txnErr.message)
@@ -271,5 +294,5 @@ export async function savePaymentAction(action, userId) {
 
   if (balErr) throw new Error('Balance update failed: ' + balErr.message)
 
-  return { ok: true, transactionId: txn.id }
+  return { ok: true, transactionId: txn.id, createdAt: txn.created_at }
 }

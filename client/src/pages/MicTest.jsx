@@ -4,8 +4,16 @@ import { supabase } from '../lib/supabase'
 import { saveSaleAction, savePaymentAction } from '../lib/saveSale'
 import { isValidPhone, normalisePhone, findPhoneOwner } from '../lib/phone'
 import { buildSaleReceiptText, buildPaymentReceiptText, pluralUnit } from '../lib/receipt'
+import { answerQuestion } from '../lib/askNawa'
 import ReceiptCard from '../components/ReceiptCard'
 import Icon from '../components/Icon'
+
+//example questions shown on the Home screen part
+const EXAMPLE_QUESTIONS = [
+  'Who owes me the most?',
+  'How much did I sell today?',
+  'What is low on stock?',
+]
 
 const PHONE_INVALID_MSG =
   'That number does not look right. Namibian mobile numbers look like 081 234 5678.'
@@ -67,16 +75,32 @@ function makeWav(chunks) {
 
 // ─── editable sale card helpers ──────────────────────────────────────────────
 
-// Returns true when the raw transcript contains a credit word, meaning the
-// customer is not paying in full right now.
-const CREDIT_WORDS = [
-  'credit', 'owes', 'owing', 'owe', 'pay later', 'will pay',
-  'pays tomorrow', 'borrowed', 'on account', 'unpaid', 'not paid',
-]
-function hasCreditWord(text) {
-  if (!text) return false
-  const lower = text.toLowerCase()
-  return CREDIT_WORDS.some((w) => lower.includes(w))
+//paid part: read payment words from the transcript (never assume payment)
+function detectPaidFromText(text) {
+  const lower = (text ?? '').toLowerCase()
+  if (/\bpaid\s+(?:in\s+full|everything|full|all|it\s+all)\b/.test(lower) ||
+      /\bpaid\s+the\s+full\s+amount\b/.test(lower)) {
+    return { mode: 'full' }
+  }
+  if (/\bpaid\s+half\b/.test(lower) || /\bhalf\s+the\s+price\b/.test(lower)) {
+    return { mode: 'half' }
+  }
+  const amountMatch = lower.match(/\bpaid\s+(?:n\$|\$)?\s*(\d+(?:[.,]\d+)?)/)
+  if (amountMatch) {
+    return { mode: 'fixed', amount: Number(amountMatch[1].replace(',', '.')) }
+  }
+  if (/\b(?:did\s+not|didn't|didnt)\s+pay\b|\bnot\s+paid\b|\bon\s+credit\b|\bpaid\s+nothing\b/.test(lower)) {
+    return { mode: 'fixed', amount: 0 }
+  }
+  return { mode: 'none' }
+}
+
+//paid part: half of the total, e.g. 15 gives 7.50
+function halfOfTotal(total) {
+  const raw = String(total ?? '')
+  const n = Number(raw)
+  if (!raw.trim() || isNaN(n)) return ''
+  return (Math.round((n / 2) * 100) / 100).toFixed(2)
 }
 
 // initialise editable state from a record_sale action
@@ -253,7 +277,8 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
   const [todayCollected,  setTodayCollected]  = useState(0)
   const [totalOwed,       setTotalOwed]       = useState(0)
 
-  useEffect(() => {
+  //load stats part: today's sales, collected, and total owed
+  const loadStats = useCallback(async () => {
     if (!userId) return
     const today = new Date()
     today.setHours(0, 0, 0, 0)
@@ -278,7 +303,7 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
         setTodayCollected(sum)
       })
 
-    supabase
+    await supabase
       .from('customers')
       .select('balance_owed')
       .eq('user_id', userId)
@@ -287,6 +312,8 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
         setTotalOwed(sum)
       })
   }, [userId])
+
+  useEffect(() => { loadStats() }, [loadStats])
 
   // ── recording timer ──────────────────────────────────────────────────────────
   const [recSeconds,  setRecSeconds]  = useState(0)
@@ -309,17 +336,19 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
   const [parseError,  setParseError]  = useState('')
   const [parsing,     setParsing]     = useState(false)
   const [parseSource, setParseSource] = useState('')
+  // ask Nawa answer card part
+  const [askAnswer,   setAskAnswer]   = useState(null)
 
   // editable draft for the sale card
   const [draft,               setDraft]               = useState(null)
   const [clarifyingDismissed, setClarifyingDismissed] = useState(false)
   // the raw transcript text that produced this draft (used for credit-word check)
   const [parsedText,          setParsedText]          = useState('')
-  // 'auto' = paid was assumed equal to total (no credit word), 'user' = user typed paid, 'none' = credit word present
-  const [paidAssumption,      setPaidAssumption]      = useState('none')
-  // ref mirror so setState callbacks always read current paidAssumption
-  const paidAssumptionRef = useRef('none')
-  const setPaidAssumptionAndRef = (v) => { paidAssumptionRef.current = v; setPaidAssumption(v) }
+  //paid part: 'full' and 'half' follow the total until the user edits Paid
+  //values: full, half, fixed (exact amount or 0), user, none
+  const [paidMode, setPaidMode] = useState('none')
+  const paidModeRef = useRef('none')
+  const setPaidModeAndRef = (v) => { paidModeRef.current = v; setPaidMode(v) }
 
   // product-matching extras, keyed by item key: { matches: Product[], chosenId: string|null }
   const [itemExtras, setItemExtras] = useState({})
@@ -346,16 +375,17 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
   const forceSaveRef    = useRef(false)
   const [receiptData,   setReceiptData]   = useState(null)
 
-  // ── load all customers once for matching ──────────────────────────────────
+  // ── load all customers for matching (also called after save) ─────────────
   const [myCustomers, setMyCustomers] = useState([])
-  useEffect(() => {
+  const loadCustomers = useCallback(async () => {
     if (!userId) return
-    supabase
+    const { data } = await supabase
       .from('customers')
       .select('id, name, balance_owed, phone')
       .eq('user_id', userId)
-      .then(({ data }) => setMyCustomers(data ?? []))
+    setMyCustomers(data ?? [])
   }, [userId])
+  useEffect(() => { loadCustomers() }, [loadCustomers])
 
   // ── load products (called on mount, on Review, and when Home tab becomes active) ──
   const [myProducts, setMyProducts] = useState([])
@@ -392,7 +422,7 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
     }
   }, [])
 
-  const { isRecording, error, start, stop } = useVoiceRecorder(handleChunk, handleTranscript)
+  const { isRecording, error, start, stop, cancel } = useVoiceRecorder(handleChunk, handleTranscript)
 
   // start recording timer
   function startRecTimer() {
@@ -415,7 +445,7 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
     setDraft(null)
     setClarifyingDismissed(false)
     setParsedText('')
-    setPaidAssumptionAndRef('none')
+    setPaidModeAndRef('none')
     setItemExtras({})
     setTotalSourceAndRef('spoken')
     setPaymentDraft(null)
@@ -426,10 +456,13 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
     forceSaveRef.current = false
     setReceiptData(null)
     setSaveError('')
+    setAskAnswer(null)
   }
 
   // begin recording
   async function begin() {
+    //clear/re-record: cancel the old session before starting a new one part
+    cancel()
     chunksRef.current = []
     clearTimeout(silenceTimerRef.current)
     clearTimeout(autoStopRef.current)
@@ -440,7 +473,9 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
     setShowBanner(false)
     clearTimeout(bannerTimerRef.current)
     resetResult()
-    await start()
+    const ok = await start()
+    //mic failed: do not start the timers part
+    if (!ok) return
     startRecTimer()
     autoStopRef.current = setTimeout(() => finish(), 30000)
   }
@@ -456,15 +491,17 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
     silenceTimerRef.current = setTimeout(() => setNoSpeech(true), 5000)
   }
 
-  // cancel recording: stop and discard without parsing
+  // cancel recording: close mic + WebSocket and discard without parsing part
   function cancelRecording() {
     clearTimeout(autoStopRef.current)
+    clearTimeout(silenceTimerRef.current)
     stopRecTimer()
-    stop()
+    cancel()
     chunksRef.current = []
     setLiveText('')
     setFinalText('')
     setAudioUrl('')
+    setNoSpeech(false)
   }
 
   // shared parse function — used by both voice and typed input
@@ -477,9 +514,15 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
     // not the stale myProducts state which has not re-rendered yet.
     const freshProducts = (await loadProducts()) ?? myProducts
     try {
+      //send the Supabase access token with the parse request part
+      const { data: { session } } = await supabase.auth.getSession()
+      const token = session?.access_token
       const res = await fetch('/api/agent/parse', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(token ? { Authorization: `Bearer ${token}` } : {}),
+        },
         body: JSON.stringify({ transcript: text }),
       })
       let data
@@ -490,26 +533,41 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
       const actions    = data.actions ?? []
       const saleAction = actions.find((a) => a.type === 'record_sale')
       const payAction  = actions.find((a) => a.type === 'record_payment')
+      const askAction  = actions.find((a) => a.type === 'ask_question')
+
+      //ask part: the AI picked the question type, client calculates the answer
+      if (askAction) {
+        const answer = await answerQuestion(askAction, userId)
+        setAskAnswer({ question: askAction.question || text, answer })
+        return
+      }
 
       if (saleAction || payAction) {
         setParsedSale(data)
         setParsedText(text)
         if (saleAction) {
           const newDraft = initDraft(saleAction)
-          // Apply paid assumption: if no credit word and paid is 0 or empty, set paid
-          // equal to total so the card opens ready to save. This also runs when total
-          // is 0, so paid follows the total once stock prices fill it in.
-          const credit = hasCreditWord(text)
+          //paid part: set Paid only from what the user said, never assume it
           const parsedTotal = saleAction.total
           const parsedPaid  = saleAction.paid
-          const parsedTotalNum = Number(parsedTotal ?? 0)
-          const parsedPaidNum  = Number(parsedPaid ?? 0)
-          if (!credit && !isNaN(parsedTotalNum) && parsedTotalNum >= 0 &&
-              (!parsedPaid || isNaN(parsedPaidNum) || parsedPaidNum === 0)) {
+          const paidInfo = detectPaidFromText(text)
+          if (paidInfo.mode === 'full') {
             newDraft.paid = newDraft.total
-            setPaidAssumptionAndRef('auto')
+            setPaidModeAndRef('full')
+          } else if (paidInfo.mode === 'half') {
+            newDraft.paid = halfOfTotal(newDraft.total)
+            setPaidModeAndRef('half')
+          } else if (paidInfo.mode === 'fixed') {
+            newDraft.paid = String(paidInfo.amount)
+            setPaidModeAndRef('fixed')
+          } else if (Number(parsedPaid) > 0) {
+            //paid part: AI read a paid amount the user said in words
+            newDraft.paid = String(parsedPaid)
+            setPaidModeAndRef('fixed')
           } else {
-            setPaidAssumptionAndRef('none')
+            //paid part: AI may return paid 0 when nothing was said
+            newDraft.paid = ''
+            setPaidModeAndRef('none')
           }
           setDraft(newDraft)
           // The parser often copies Paid into Total when no total was spoken.
@@ -584,11 +642,12 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
     }
     if (allHavePrice && items.length > 0) {
       const rounded = Math.round(total * 100) / 100
-      // when paid assumption is active, keep paid equal to the new total
+      //paid part: full and half follow the new total
       draftSetter((d) => {
         if (!d) return d
         const next = { ...d, total: String(rounded) }
-        if (paidAssumptionRef.current === 'auto') next.paid = next.total
+        if (paidModeRef.current === 'full') next.paid = next.total
+        else if (paidModeRef.current === 'half') next.paid = halfOfTotal(next.total)
         return next
       })
       sourceSetter('auto')
@@ -600,9 +659,10 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
   function setDraftField(field, value) {
     setDraft((d) => {
       const next = { ...d, [field]: value }
-      // when total changes and paid assumption is active, keep paid in sync
-      if (field === 'total' && paidAssumptionRef.current === 'auto') {
-        next.paid = value
+      //paid part: full and half follow the total until the user edits Paid
+      if (field === 'total') {
+        if (paidModeRef.current === 'full') next.paid = value
+        else if (paidModeRef.current === 'half') next.paid = halfOfTotal(value)
       }
       return next
     })
@@ -617,8 +677,8 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
       setTotalSourceAndRef('user')
     }
     if (field === 'paid') {
-      // user is manually editing paid, stop auto assumption
-      setPaidAssumptionAndRef('user')
+      //paid part: user edited Paid, stop following the total
+      setPaidModeAndRef('user')
     }
     if (field === 'phone') {
       // check if this number already belongs to another customer
@@ -659,7 +719,9 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
           setTotalSourceAndRef('auto')
           const newTotal = String(Math.round(autoTotal * 100) / 100)
           const updatedDraft = { ...d, items: newItems, total: newTotal }
-          if (paidAssumptionRef.current === 'auto') updatedDraft.paid = newTotal
+          //paid part: full and half follow the new total
+          if (paidModeRef.current === 'full') updatedDraft.paid = newTotal
+          else if (paidModeRef.current === 'half') updatedDraft.paid = halfOfTotal(newTotal)
           return updatedDraft
         }
       }
@@ -690,8 +752,24 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
       const total = d.total
       return { ...d, customer: 'Walk-in', paid: total }
     })
+    //paid part: walk-in keeps paid equal to the total set here
+    setPaidModeAndRef('fixed')
     setValidationMsg('')
     setClarifyingDismissed(true)
+  }
+
+  //paid part: quick buttons when Paid is empty or chosen by the user
+  function applyPaidChoice(choice) {
+    setDraft((d) => {
+      if (!d) return d
+      let paid = ''
+      if (choice === 'full') paid = d.total
+      else if (choice === 'half') paid = halfOfTotal(d.total)
+      else if (choice === 'not') paid = '0'
+      return { ...d, paid }
+    })
+    setPaidModeAndRef(choice === 'full' ? 'full' : choice === 'half' ? 'half' : 'fixed')
+    setValidationMsg('')
   }
 
   // ── helpers for rendering items ────────────────────────────────────────────
@@ -783,6 +861,8 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
       let savedDraftAction = null
       let savedPaymentAmount = null
       let savedCashGiven = null
+      let savedSaleResult = null
+      let savedPaymentResult = null
 
       if (draft) {
         const editedAction = {
@@ -839,6 +919,7 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
         forceSaveRef.current = false
 
         const saleResult = await saveSaleAction(editedAction, user.id)
+        savedSaleResult = saleResult
         savedDraftAction = editedAction
         savedCashGiven = Number(draft.paid)
         // units sold per product, only items linked to a product
@@ -855,7 +936,7 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
       }
 
       if (paymentDraft) {
-        await savePaymentAction(
+        savedPaymentResult = await savePaymentAction(
           { customer: paymentDraft.customer, amount: paymentAmount },
           user.id
         )
@@ -884,7 +965,8 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
       if (savedDraftAction) {
         receiptText = buildSaleReceiptText({
           shopName:     shopName,
-          date:         new Date().toISOString(),
+          //receipt part: use the saved sale time and previous balance
+          date:         savedSaleResult?.createdAt ?? new Date().toISOString(),
           customerName: savedDraftAction.customer,
           items:        savedDraftAction.items.map((it) => ({
             qty: it.qty, unit: it.unit, product_name: it.product, unit_price: it.unit_price,
@@ -893,11 +975,14 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
           paid:    savedDraftAction.paid,
           cashGiven: savedCashGiven,
           balance: newBalance,
+          previousDebt: savedSaleResult?.previousBalance ?? 0,
+          lastCreditAt: savedSaleResult?.lastCreditAt ?? null,
         })
       } else {
         receiptText = buildPaymentReceiptText({
           shopName:     shopName,
-          date:         new Date().toISOString(),
+          //receipt part: use the saved payment time
+          date:         savedPaymentResult?.createdAt ?? new Date().toISOString(),
           customerName: paymentDraft.customer,
           amount:       savedPaymentAmount,
           balance:      newBalance,
@@ -908,6 +993,9 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
       setDraft(null)
       setPaymentDraft(null)
       setReceiptData({ text: receiptText, phone: receiptPhone })
+      //reload stats and customers after every successful save part
+      loadStats()
+      loadCustomers()
       setShowBanner(true)
       clearTimeout(bannerTimerRef.current)
       bannerTimerRef.current = setTimeout(() => setShowBanner(false), 6000)
@@ -933,7 +1021,9 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
   const paymentOverpaid       = paymentDraft && paymentDraft.balance > 0 &&
     Number(paymentDraft.amount) > paymentDraft.balance
   const phoneBlocked          = hasSale && draftNeedsPhone(draft, myCustomers)
+  const paidEmpty             = hasSale && draft && draft.paid.trim() === ''
   const confirmDisabled       = saving || nameBlocked || hasClarifyingQuestion || phoneBlocked ||
+    paidEmpty ||
     (hasSale && !!phoneConflict) ||
     (paymentDraft && !paymentOverpaid &&
       (!Number(paymentDraft.amount) || Number(paymentDraft.amount) <= 0))
@@ -1039,6 +1129,21 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
         </button>
       </div>
 
+      {/* example Ask Nawa questions part */}
+      <p style={{ margin: '0 0 6px', fontSize: 13, color: '#6b7280' }}>Ask Nawa</p>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 16 }}>
+        {EXAMPLE_QUESTIONS.map((q) => (
+          <button
+            key={q}
+            onClick={() => parseSale(q)}
+            disabled={parsing}
+            style={exampleBtn}
+          >
+            {q}
+          </button>
+        ))}
+      </div>
+
       {error && <p style={{ color: '#dc2626', margin: '4px 0', fontSize: 13 }}>{error}</p>}
 
       {/* transcript box */}
@@ -1075,6 +1180,25 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
         <p style={{ color: '#b45309', margin: '8px 0', fontSize: 13, whiteSpace: 'pre-line' }}>
           {parseError}
         </p>
+      )}
+
+      {/* Ask Nawa answer card part */}
+      {askAnswer && (
+        <div style={{ ...cardStyle, borderColor: '#bbf7d0' }}>
+          <SourceBadge label="ASK NAWA" source={parseSource} />
+          <p style={{ margin: '4px 0 10px', fontSize: 13, color: '#6b7280' }}>
+            {askAnswer.question}
+          </p>
+          <p style={{ margin: 0, fontSize: 15, color: '#1a1a1a', fontWeight: 500, lineHeight: 1.4 }}>
+            {askAnswer.answer}
+          </p>
+          <button
+            onClick={() => setAskAnswer(null)}
+            style={{ ...ghostSmallBtn, marginTop: 10 }}
+          >
+            Close
+          </button>
+        </div>
       )}
 
       {/* editable sale card */}
@@ -1281,10 +1405,17 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
                 onChange={(e) => setDraftField('paid', e.target.value)}
                 style={fieldStyle}
               />
-              {paidAssumption === 'auto' && (
-                <p style={{ margin: '2px 0 0', fontSize: 12, color: '#16a34a' }}>
-                  Assumed paid in full. Change it if this customer owes you.
-                </p>
+              {draft.paid.trim() === '' && (
+                <div style={{ marginTop: 6 }}>
+                  <p style={{ margin: '0 0 6px', fontSize: 12, color: '#b45309' }}>
+                    How much did they pay?
+                  </p>
+                  <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                    <button type="button" onClick={() => applyPaidChoice('full')} style={paidChoiceBtn}>Paid in full</button>
+                    <button type="button" onClick={() => applyPaidChoice('half')} style={paidChoiceBtn}>Half</button>
+                    <button type="button" onClick={() => applyPaidChoice('not')} style={paidChoiceBtn}>Not paid</button>
+                  </div>
+                </div>
               )}
             </div>
           </div>
@@ -1600,6 +1731,19 @@ const btnStyle = (bg) => ({
   borderRadius: 8, padding: '10px 16px', fontSize: 14,
   cursor: 'pointer', minHeight: 44, fontWeight: 500,
 })
+
+const exampleBtn = {
+  background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 999,
+  padding: '6px 10px', fontSize: 12, cursor: 'pointer', color: '#166534',
+  minHeight: 36,
+}
+
+//paid part: style for the quick paid buttons
+const paidChoiceBtn = {
+  background: '#f0fdf4', border: '1px solid #bbf7d0', borderRadius: 8,
+  padding: '5px 8px', fontSize: 12, cursor: 'pointer', color: '#166534',
+  minHeight: 34,
+}
 
 const ghostSmallBtn = {
   background: 'none', border: '1px solid #d1d5db', borderRadius: 6,

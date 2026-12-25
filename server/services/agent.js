@@ -1,4 +1,5 @@
 import { chatJSON, isMockMode } from './meta.js';
+import { agentResultSchema } from '../schemas/actions.js';
 
 const SYSTEM_PROMPT = `You are a bookkeeping assistant for small informal traders in Africa.
 When given a voice transcript of a sale, payment, or stock update, extract the structured data and return ONLY valid JSON with this shape:
@@ -36,8 +37,26 @@ IMPORTANT: For "all" and "half", always set amount to null — never invent a nu
 flag_low_stock — trader is running low on something:
 { "type": "flag_low_stock", "product": "<name>" }
 
-ask_question — not enough information to act:
-{ "type": "ask_question", "question": "<text>" }
+ask_question — the trader asks a question about their own data:
+{ "type": "ask_question", "question": "<the trader's question>", "question_type": "<type>", "customer": "<name or null>", "period": "<today|week|month|null>" }
+
+question_type must be one of:
+- "top_debtor": who owes me the most?
+- "total_owed": how much am I owed in total?
+- "customer_owed": how much does <customer> owe me? Set customer to the name.
+- "sales_total": how much did I sell today / this week? Set period.
+- "sales_items": what did I sell today? Set period.
+- "expenses_total": what did I spend today / this month? Set period.
+- "low_stock": what is low on stock?
+- "unsupported": any other question.
+
+ask_question rules:
+- Never calculate or invent numbers. Only pick question_type, customer and period.
+- For a question, do NOT return record_sale, record_payment, add_stock or set_reminder. Asking must never create or change a record.
+- Set customer only for customer_owed; otherwise use null.
+- Set period to "today", "week" or "month" when the question mentions a period; otherwise use null.
+- Always put the trader's question text in "question".
+- For speech that is not a question and has too little information, return an empty actions array and put the question in clarifying_question.
 
 Return ONLY the JSON object, no markdown fences, no explanation.`;
 
@@ -60,5 +79,12 @@ export async function parseTranscript(transcript) {
     return { actions: [], clarifying_question: 'Could not understand that. Please try again.', source };
   }
 
-  return { ...parsed, source };
+  //validate the AI reply with the shared schema part
+  const checked = agentResultSchema.safeParse(parsed);
+  if (!checked.success) {
+    console.error('[agent] AI reply failed schema check:', checked.error.issues?.map((i) => i.path.join('.') + ':' + i.message).join('; '));
+    return { actions: [], clarifying_question: 'Could not understand that. Please try again.', source };
+  }
+
+  return { ...checked.data, source };
 }

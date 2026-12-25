@@ -6,7 +6,7 @@ Nawa helps shop owners and market vendors keep their books while they serve cust
 
 Nawa is a mobile web app. It runs in the browser on a phone, so there is nothing to install.
 
-Live demo: 
+Live demo:  https://nawa-ppfo.onrender.com
 
 ## The problem
 
@@ -60,10 +60,19 @@ The AI interprets what the owner says. Answers to questions are calculated from 
 
 The phone browser runs a React application. It sends audio and text to a Node.js server, which communicates with Meta. Records are stored in Supabase.
 
-- **Client:** React and Vite
-- **Server:** Node.js, Express and WebSockets
-- **Database and sign in:** Supabase (PostgreSQL with row level security)
-- **AI:** Meta Model API
+## Tech stack
+
+| Area | Technology |
+|---|---|
+| Languages | JavaScript, SQL, HTML and CSS |
+| Frontend | React and Vite |
+| Backend | Node.js and Express |
+| Live voice connection | WebSockets and the browser Web Audio API |
+| Database and sign in | Supabase (PostgreSQL with row level security) |
+| AI | Meta Model API |
+| Data validation | Zod |
+| Development tools | Visual Studio Code, Git, GitHub, Freebuff and Claude |
+| Hosting | Render |
 
 ## Added during ForgeHacks December 2026
 

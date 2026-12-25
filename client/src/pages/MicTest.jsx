@@ -393,7 +393,7 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
     if (!userId) return []
     const { data } = await supabase
       .from('products')
-      .select('id, name, unit, price, stock_qty')
+      .select('id, name, unit, price, cost_price, stock_qty')
       .eq('user_id', userId)
       .order('name', { ascending: true })
     const products = data ?? []
@@ -879,6 +879,8 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
               qty:        Number(it.qty),
               unit:       it.unit,
               unit_price: chosen?.price ?? null,
+              //money check part: save the product cost_price as unit_cost on the item
+              unit_cost:  chosen?.cost_price ?? null,
             }
           }),
         }

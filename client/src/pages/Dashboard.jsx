@@ -5,6 +5,8 @@ import { isValidPhone, normalisePhone, formatPhone, buildContactUrls, findPhoneO
 import { buildSaleReceiptText, buildPaymentReceiptText } from '../lib/receipt'
 import ReceiptCard from '../components/ReceiptCard'
 import Icon from '../components/Icon'
+import MoneyCheck from './MoneyCheck'
+import CashCount from './CashCount'
 
 function fmt(n) {
   return Number(n).toLocaleString('en-NA', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
@@ -120,6 +122,10 @@ function Dashboard({ userId, session }) {
   const [showAllActivity,setShowAllActivity]= useState(false)
   // receiptState: { itemId, text, phone } — shown inline under that activity card
   const [receiptState,   setReceiptState]   = useState(null)
+  //money check part: opened from the Dashboard
+  const [showMoneyCheck, setShowMoneyCheck] = useState(false)
+  //cash count part: opened from the Dashboard
+  const [showCashCount, setShowCashCount] = useState(false)
 
   function getPhone(debtor) {
     return phoneMap[debtor.id] !== undefined ? phoneMap[debtor.id] : debtor.phone
@@ -134,6 +140,16 @@ function Dashboard({ userId, session }) {
   if (loading) return <p style={msgStyle}>Loading…</p>
   if (error)   return <p style={{ ...msgStyle, color: '#dc2626' }}>Error: {error}</p>
 
+  //money check part: show the Money Check page
+  if (showMoneyCheck) {
+    return <MoneyCheck userId={userId} onBack={() => setShowMoneyCheck(false)} />
+  }
+
+  //cash count part: show the End of day cash count page
+  if (showCashCount) {
+    return <CashCount userId={userId} onBack={() => setShowCashCount(false)} />
+  }
+
   const {
     totalSales, totalOwed, customerCount, debtors, recentActivity,
     customerBalanceMap, customerPhoneMap, totalExpenses, cashMovement,
@@ -143,6 +159,11 @@ function Dashboard({ userId, session }) {
   if (totalSales === 0 && Number(totalExpenses ?? 0) === 0) {
     return (
       <div style={wrapStyle}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
+          <h3 style={{ margin: 0, fontSize: 16 }}>Dashboard</h3>
+          <button onClick={() => setShowMoneyCheck(true)} style={moneyBtn}>Money Check</button>
+        </div>
+        <button onClick={() => setShowCashCount(true)} style={cashCountBtn}>End of day cash count</button>
         <p style={{ color: '#6b7280', textAlign: 'center', padding: '32px 0' }}>
           No sales yet. Record your first sale.
         </p>
@@ -229,10 +250,18 @@ function Dashboard({ userId, session }) {
 
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 }}>
         <h3 style={{ margin: 0, fontSize: 16 }}>Dashboard</h3>
-        <button onClick={refresh} style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-          <Icon name="refresh" size={20} /> Refresh
-        </button>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <button onClick={() => setShowMoneyCheck(true)} style={moneyBtn}>Money Check</button>
+          <button onClick={refresh} style={{ ...ghostBtn, display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <Icon name="refresh" size={20} /> Refresh
+          </button>
+        </div>
       </div>
+
+      {/* cash count part: opened from the Dashboard */}
+      <button onClick={() => setShowCashCount(true)} style={cashCountBtn}>
+        End of day cash count
+      </button>
 
       {/* totals */}
       <div style={cardRow}>
@@ -486,6 +515,16 @@ const receiptBtn = {
   background: '#e0f2fe', color: '#0369a1', border: 'none',
   borderRadius: 6, padding: '4px 10px', fontSize: 12, cursor: 'pointer',
   minHeight: 44, fontWeight: 500,
+}
+const moneyBtn = {
+  background: '#16a34a', color: '#fff', border: 'none',
+  borderRadius: 6, padding: '6px 12px', fontSize: 13, cursor: 'pointer',
+  minHeight: 44, fontWeight: 600,
+}
+const cashCountBtn = {
+  background: '#0f766e', color: '#fff', border: 'none',
+  borderRadius: 8, padding: '10px 14px', fontSize: 14, cursor: 'pointer',
+  minHeight: 44, fontWeight: 600, width: '100%', marginBottom: 14,
 }
 const wrapStyle   = { padding: '16px 16px 8px' }
 const msgStyle    = { padding: 24 }

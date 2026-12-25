@@ -1,8 +1,8 @@
 //ask part: answer questions from the logged-in user's own data
 //this file only reads data; it never creates or changes a record
 import { supabase } from './supabase'
-
-const TZ = 'Africa/Windhoek'
+//money check part: same period code for Ask Nawa and Money Check
+import { getPeriodRange, periodLabel, getMoneyCheck, formatProfitAnswer } from './moneyCheck'
 
 //format money in N$ part
 function fmtMoney(n) {
@@ -12,57 +12,6 @@ function fmtMoney(n) {
 //format quantity without trailing .00 part
 function fmtQty(n) {
   return Number(n).toLocaleString('en-NA', { maximumFractionDigits: 2 })
-}
-
-function pad2(n) {
-  return String(n).padStart(2, '0')
-}
-
-//get the date parts in Windhoek time zone part
-function windhoekDateParts(date = new Date()) {
-  const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit',
-  }).formatToParts(date)
-  const get = (type) => parts.find((p) => p.type === type)?.value
-  return { year: Number(get('year')), month: Number(get('month')), day: Number(get('day')) }
-}
-
-function dateString({ year, month, day }) {
-  return `${year}-${pad2(month)}-${pad2(day)}`
-}
-
-function addDays(dateStr, delta) {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  const dt = new Date(Date.UTC(y, m - 1, d))
-  dt.setUTCDate(dt.getUTCDate() + delta)
-  return `${dt.getUTCFullYear()}-${pad2(dt.getUTCMonth() + 1)}-${pad2(dt.getUTCDate())}`
-}
-
-//Monday starts the week part
-function weekStart(dateStr) {
-  const [y, m, d] = dateStr.split('-').map(Number)
-  const dt = new Date(Date.UTC(y, m - 1, d))
-  const day = dt.getUTCDay() // 0 = Sunday
-  const back = day === 0 ? 6 : day - 1
-  return addDays(dateStr, -back)
-}
-
-//today / this week / this month in Africa/Windhoek part
-export function getPeriodRange(period) {
-  const today = dateString(windhoekDateParts())
-  const p = period === 'week' || period === 'month' ? period : 'today'
-  let startDate = today
-  if (p === 'week') startDate = weekStart(today)
-  if (p === 'month') startDate = `${today.slice(0, 7)}-01`
-  //Windhoek is UTC+2 all year, so the day starts at +02:00
-  const startISO = `${startDate}T00:00:00+02:00`
-  return { period: p, startDate, startISO }
-}
-
-function periodLabel(period) {
-  if (period === 'week') return 'this week'
-  if (period === 'month') return 'this month'
-  return 'today'
 }
 
 //customer name matching part (unknown and similar names)
@@ -255,8 +204,14 @@ export async function answerQuestion(action, userId) {
       return `Low on stock: ${shown.join(', ')}${more}.`
     }
 
+    //profit question part: same calculation as Money Check
+    if (type === 'profit') {
+      const result = await getMoneyCheck(userId, period)
+      return formatProfitAnswer(result, period)
+    }
+
     //unsupported question part
-    return 'I cannot answer that yet. Ask me who owes you the most, how much you are owed, how much you sold, what you spent, or what is low on stock.'
+    return 'I cannot answer that yet. Ask me who owes you the most, how much you are owed, how much you sold, what you spent, what is low on stock, or if you made a profit.'
   } catch (err) {
     console.error('[ask] could not read data:', err?.message || err)
     return 'I could not read your data just now. Please try again.'

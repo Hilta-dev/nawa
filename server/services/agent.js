@@ -48,6 +48,7 @@ question_type must be one of:
 - "sales_items": what did I sell today? Set period.
 - "expenses_total": what did I spend today / this month? Set period.
 - "low_stock": what is low on stock?
+- "profit": did I make a profit today / this week / this month? Set period.
 - "unsupported": any other question.
 
 ask_question rules:

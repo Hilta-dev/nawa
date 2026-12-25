@@ -130,3 +130,40 @@ alter table expenses enable row level security;
 
 create policy "own expenses" on expenses for all
   using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- money check part: product cost price (run once on existing databases)
+alter table products add column if not exists cost_price numeric(12,2);
+
+-- money check part: cost of a sale item when it was sold (run once on existing databases)
+alter table transaction_items add column if not exists unit_cost numeric(12,2);
+
+-- money check part: stock losses table
+create table if not exists stock_losses (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  product_id uuid references products(id) on delete set null,
+  product_name text,
+  qty numeric(12,2) not null default 0,
+  unit_cost numeric(12,2),
+  reason text,
+  created_at timestamptz not null default now()
+);
+
+alter table stock_losses enable row level security;
+
+create policy "own stock losses" on stock_losses for all
+  using (user_id = auth.uid()) with check (user_id = auth.uid());
+
+-- money check part: cash counts table
+create table if not exists cash_counts (
+  id uuid primary key default gen_random_uuid(),
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  counted numeric(12,2) not null default 0,
+  expected numeric(12,2) not null default 0,
+  created_at timestamptz not null default now()
+);
+
+alter table cash_counts enable row level security;
+
+create policy "own cash counts" on cash_counts for all
+  using (user_id = auth.uid()) with check (user_id = auth.uid());

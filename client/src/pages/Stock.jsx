@@ -21,6 +21,9 @@ function StockChip({ qty, lowLevel }) {
 
 const UNIT_OPTIONS = ['piece', 'bag', 'packet', 'box', 'bottle', 'loaf', 'dozen', 'kg', 'g', 'litre', 'ml', 'Other']
 
+//stock loss part: reasons the user can pick
+const LOSS_REASONS = ['Damaged', 'Expired', 'Used at home', 'Missing']
+
 function resolveUnitSelect(savedUnit) {
   if (!savedUnit) return { select: 'piece', custom: '' }
   if (UNIT_OPTIONS.slice(0, -1).includes(savedUnit)) return { select: savedUnit, custom: '' }
@@ -242,6 +245,187 @@ function AddStockForm({ product, userId, onSaved, onCancel }) {
   )
 }
 
+// ── record damaged or used stock form ────────────────────────────────────────
+
+function LossForm({ products, userId, onSaved, onCancel }) {
+  const [productId,  setProductId]  = useState('')
+  const [qty,        setQty]        = useState('')
+  const [reason,     setReason]     = useState('Damaged')
+  const [err,        setErr]        = useState('')
+  const [saving,     setSaving]     = useState(false)
+  const [confirming, setConfirming] = useState(false)
+
+  const product = products.find((p) => p.id === productId) ?? null
+  const stock   = Number(product?.stock_qty ?? 0)
+  const qtyNum  = Number(qty)
+  const cost    = product?.cost_price != null ? Number(product.cost_price) : null
+
+  function goConfirm() {
+    if (!product) { setErr('Please choose a product.'); return }
+    if (!qty.trim() || isNaN(qtyNum) || qtyNum <= 0) {
+      setErr('Quantity must be greater than 0.')
+      return
+    }
+    if (qtyNum > stock) {
+      setErr(`Only ${stock} ${pluralUnit(stock, product.unit)} in stock. You cannot record more than that.`)
+      return
+    }
+    if (!LOSS_REASONS.includes(reason)) { setErr('Please choose a reason.'); return }
+    setErr('')
+    setConfirming(true)
+  }
+
+  //stock loss part: save the loss and reduce stock after confirmation
+  async function confirmSave() {
+    setSaving(true)
+    setErr('')
+
+    //read the product again so the stock and current cost are fresh
+    const { data: fresh, error: readErr } = await supabase
+      .from('products')
+      .select('id, name, unit, stock_qty, cost_price')
+      .eq('id', product.id)
+      .eq('user_id', userId)
+      .maybeSingle()
+    if (readErr || !fresh) {
+      setSaving(false)
+      setConfirming(false)
+      setErr('Could not read the product. Please try again.')
+      return
+    }
+
+    const freshStock = Number(fresh.stock_qty ?? 0)
+    if (qtyNum > freshStock) {
+      setSaving(false)
+      setConfirming(false)
+      setErr(`Only ${freshStock} ${pluralUnit(freshStock, fresh.unit)} in stock now. You cannot record more than that.`)
+      return
+    }
+
+    const unitCost = fresh.cost_price != null ? Number(fresh.cost_price) : null
+    const { error: insErr } = await supabase
+      .from('stock_losses')
+      .insert({
+        user_id:      userId,
+        product_id:   fresh.id,
+        product_name: fresh.name,
+        qty:          qtyNum,
+        unit_cost:    unitCost,
+        reason,
+      })
+    if (insErr) {
+      setSaving(false)
+      setErr('Could not save the loss: ' + insErr.message)
+      return
+    }
+
+    const { error: updErr } = await supabase
+      .from('products')
+      .update({ stock_qty: Math.max(0, freshStock - qtyNum) })
+      .eq('id', fresh.id)
+      .eq('user_id', userId)
+    setSaving(false)
+    if (updErr) {
+      setErr('Loss saved, but stock could not be reduced: ' + updErr.message)
+      return
+    }
+    onSaved()
+  }
+
+  if (confirming) {
+    return (
+      <div style={formCard}>
+        <strong style={sectionHead}>Confirm stock loss</strong>
+        <p style={{ margin: '0 0 10px', fontSize: 14, color: '#1a1a1a' }}>
+          Record <strong>{qty} {pluralUnit(Number(qty) || 0, product?.unit)}</strong> of{' '}
+          <strong>{product?.name}</strong> as <strong>{reason}</strong>?
+        </p>
+        <p style={{ margin: '0 0 10px', fontSize: 12, color: '#6b7280' }}>
+          This will reduce the stock by {qty}. 
+          {product?.cost_price != null
+            ? ` Cost: N$${fmt(product.cost_price)} each.`
+            : ' Cost is unknown for this product.'}
+        </p>
+        {product?.cost_price == null && (
+          <p style={{ margin: '0 0 10px', fontSize: 12, color: '#92400e' }}>
+            The loss will be saved, but it will not be counted in profit because the cost is unknown.
+          </p>
+        )}
+        {err && <p style={errStyle}>{err}</p>}
+        <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+          <button onClick={confirmSave} disabled={saving}
+            style={{ ...btnStyle('#b45309'), flex: 1 }}>
+            {saving ? 'Saving…' : 'Confirm loss'}
+          </button>
+          <button onClick={() => { setConfirming(false); setErr('') }}
+            style={{ ...btnStyle('#6b7280'), flex: 1 }}>
+            Back
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  return (
+    <div style={formCard}>
+      <strong style={sectionHead}>Record damaged or used stock</strong>
+
+      <label style={labelStyle}>Product</label>
+      <select
+        value={productId}
+        onChange={(e) => { setProductId(e.target.value); setErr('') }}
+        style={fieldStyle}
+      >
+        <option value="">Choose a product</option>
+        {products.map((p) => (
+          <option key={p.id} value={p.id}>
+            {p.name} ({Number(p.stock_qty ?? 0).toLocaleString('en-NA')} {pluralUnit(p.stock_qty ?? 0, p.unit)} in stock)
+          </option>
+        ))}
+      </select>
+
+      <label style={labelStyle}>Quantity</label>
+      <input
+        type="number" min="0" step="any"
+        value={qty}
+        onChange={(e) => { setQty(e.target.value); setErr('') }}
+        placeholder="e.g. 2"
+        style={fieldStyle}
+      />
+      {product && (
+        <p style={helpText}>
+          Available: {Number(product.stock_qty ?? 0).toLocaleString('en-NA')} {pluralUnit(product.stock_qty ?? 0, product.unit)}
+          {product.cost_price != null
+            ? ` · Cost: N$${fmt(product.cost_price)}`
+            : ' · Cost is unknown'}
+        </p>
+      )}
+
+      <label style={labelStyle}>Reason</label>
+      <select
+        value={reason}
+        onChange={(e) => { setReason(e.target.value); setErr('') }}
+        style={fieldStyle}
+      >
+        {LOSS_REASONS.map((r) => (
+          <option key={r} value={r}>{r}</option>
+        ))}
+      </select>
+
+      {err && <p style={errStyle}>{err}</p>}
+
+      <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+        <button onClick={goConfirm} style={{ ...btnStyle('#b45309'), flex: 1 }}>
+          Review loss
+        </button>
+        <button onClick={onCancel} style={{ ...btnStyle('#6b7280'), flex: 1 }}>
+          Cancel
+        </button>
+      </div>
+    </div>
+  )
+}
+
 // ── product card ──────────────────────────────────────────────────────────────
 
 function ProductCard({ product, userId, allNames, onRefresh, soldQty = 0, markFading = false }) {
@@ -318,6 +502,7 @@ export default function Stock({ userId, soldByProduct = {}, onMarksExpired }) {
   const [loading,     setLoading]     = useState(true)
   const [loadErr,     setLoadErr]     = useState('')
   const [showAddForm, setShowAddForm] = useState(false)
+  const [showLossForm, setShowLossForm] = useState(false)
   const [marksFading, setMarksFading] = useState(false)
 
   // sold marks stay for about 5 seconds, then fade out and clear
@@ -370,10 +555,27 @@ export default function Stock({ userId, soldByProduct = {}, onMarksExpired }) {
         />
       ) : (
         <button
-          onClick={() => setShowAddForm(true)}
-          style={{ ...btnStyle('#16a34a'), width: '100%', marginBottom: 16 }}
+          onClick={() => { setShowAddForm(true); setShowLossForm(false) }}
+          style={{ ...btnStyle('#16a34a'), width: '100%', marginBottom: 10 }}
         >
           + Add product
+        </button>
+      )}
+
+      {/* stock loss button / form */}
+      {showLossForm ? (
+        <LossForm
+          products={products}
+          userId={userId}
+          onSaved={() => { setShowLossForm(false); load() }}
+          onCancel={() => setShowLossForm(false)}
+        />
+      ) : (
+        <button
+          onClick={() => { setShowLossForm(true); setShowAddForm(false) }}
+          style={{ ...btnStyle('#b45309'), width: '100%', marginBottom: 16 }}
+        >
+          Record damaged or used stock
         </button>
       )}
 

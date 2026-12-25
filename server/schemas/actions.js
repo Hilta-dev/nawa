@@ -58,6 +58,7 @@ const askQuestion = z.object({
     'sales_items',
     'expenses_total',
     'low_stock',
+    'profit',
     'unsupported',
   ]).nullable().optional(),
   customer: z.string().nullable().optional(),

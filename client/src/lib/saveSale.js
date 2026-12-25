@@ -121,6 +121,8 @@ export async function saveSaleAction(action, userId) {
     unit:           item.unit        ?? null,
     qty:            item.qty         ?? 0,
     unit_price:     item.unit_price  ?? null,
+    //money check part: cost of this item when it was sold
+    unit_cost:      item.unit_cost   ?? null,
   }))
 
   if (items.length) {

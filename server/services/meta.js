@@ -15,6 +15,9 @@ export function isMockMode() {
 //mock part: pick the ask question type from simple patterns
 function mockAsk(t) {
   const q = (text, question_type, extra = {}) => ({ type: 'ask_question', question: text, question_type, ...extra });
+  if (/profit|make money|make a loss|made a loss/i.test(t)) {
+    return q(t, 'profit', { period: /week/i.test(t) ? 'week' : /month/i.test(t) ? 'month' : 'today' });
+  }
   if (/who owes/i.test(t)) return q(t, 'top_debtor');
   const owesName = t.match(/how much does?\s+(.+?)\s+owe/i);
   if (owesName) return q(t, 'customer_owed', { customer: owesName[1].trim() });

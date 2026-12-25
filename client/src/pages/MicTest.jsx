@@ -1565,7 +1565,7 @@ function MicTest({ session, onViewDashboard, onStockSold }) {
             <button
               onClick={paymentOverpaid
                 ? () => confirmSave(paymentDraft.balance)
-                : confirmSave
+                                : () => confirmSave() //no click event
               }
               disabled={confirmDisabled}
               style={{
